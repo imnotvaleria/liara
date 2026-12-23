@@ -3,30 +3,60 @@
 
 #include "common.hpp"
 #include "ip.hpp"
+#include <sys/stat.h>
 
 namespace liara {
+namespace socks5 {
+    enum value {
+        /// The version of the Socks protocol
+        version = 0x05,
 
-static const uint8_t socks_version = 0x05;
-static const uint8_t cmd_connect = 0x01;
-static const uint8_t cmd_udp_associate = 0x03;
+        /// Connect to the backend server
+        connect = 0x01,
 
-static const uint8_t rep_succeeded = 0x00;
-static const uint8_t rep_general_failure = 0x01;
-static const uint8_t rep_not_allowed = 0x02;
-static const uint8_t rep_host_unreachable = 0x04;
-static const uint8_t rep_connection_refused = 0x05;
-static const uint8_t rep_command_not_supported = 0x07;
+        /// UDP Associate (I'm not sure what exactly this is)
+        udp_associate = 0x03,
 
-/// make a socks5 reply
-inline std::string socks_reply(
-    uint8_t rep, const asio::ip::address& address = asio::ip::address_v4(), uint16_t port = 0
-) {
-    std::string out;
-    out += static_cast<char>(socks_version);
-    out += static_cast<char>(rep);
-    out += '\0';
-    return out + encode_address(address, port);
-}
+        /// Success
+        succeeded = 0x00,
+
+        /// Error: Connection Refused
+        connection_refused = 0x05,
+
+        /// Opcode is not supported
+        op_not_supported = 0x07,
+
+        /// It's a general failure
+        general_failure = 0x01,
+
+        /// Error: Host Unreachable
+        host_unreachable = 0x04,
+
+        /// Rep not allowed
+        not_allowed = 0x02,
+    };
+
+    inline std::string response(uint8_t opcode,
+        const asio::ip::address& address = asio::ip::address_v4(), uint16_t port = 0
+    ) {
+        // Construct a basic Socks5 response
+        std::string res;
+
+        // Encode the version
+        res += static_cast<char>(version);
+
+        // push the opcode
+        res += static_cast<char>(opcode);
+
+        // null terminator
+        res += '\0';
+
+        // finalize
+        return res
+            + ip_encoder(address, port);
+    }
+
+} // namespace socks5
 
 } // namespace liara
 
