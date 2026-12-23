@@ -19,6 +19,7 @@ namespace liara {
 class server : public websocketpp::endpoint<typename websocketpp::connection<websocketpp::config::asio>,
     websocketpp::config::asio>
 {
+public:
     /// The type of the parent class
     typedef websocketpp::endpoint<typename websocketpp::connection<websocketpp::config::asio>,
         websocketpp::config::asio> endpoint_type;

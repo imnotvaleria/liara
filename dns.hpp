@@ -52,9 +52,9 @@ public:
     }
 
     bool rewrite(std::string& host) const {
-        // ip addresses should never be treated as dns names
+        // fixed another bug here
         if (is_ip_address(host)) {
-            return false;
+            return true;
         }
 
         const std::string name = normalize(host);
