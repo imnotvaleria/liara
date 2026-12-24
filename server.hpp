@@ -5,6 +5,7 @@
 #include "dns.hpp"
 #include "ip.hpp"
 #include "socks.hpp"
+#include "http.hpp"
 #include "tcp.hpp"
 #include "udp.hpp"
 
@@ -195,8 +196,7 @@ public:
 
     void detect(std::shared_ptr<asio::ip::tcp::socket> socket) {
         std::shared_ptr<char> first = std::make_shared<char>();
-        socket->async_receive(
-            asio::buffer(first.get(), 1),
+        socket->async_receive(asio::buffer(first.get(), 1),
             asio::socket_base::message_peek,
             [this, socket, first](const asio::error_code& ec, size_t size) {
                 if (ec || size == 0) {
@@ -206,9 +206,18 @@ public:
                 }
 
                 if (static_cast<uint8_t>(*first) == socks5::version) {
-                    session::ptr connection = std::make_shared<session>(
+                    socks5_session::ptr connection = std::make_shared<socks5_session>(
                         *this, std::move(*socket)
                     );
+                    connection->start();
+                    return;
+                }
+
+                if (*first == 'C') {
+                    http_session::ptr connection = std::make_shared<http_session>(
+                        *this, std::move(*socket)
+                    );
+
                     connection->start();
                     return;
                 }
@@ -228,12 +237,292 @@ public:
     }
 
 private:
-    class session : public std::enable_shared_from_this<session> {
+    class http_session : public std::enable_shared_from_this<http_session> {
     public:
-        typedef std::shared_ptr<session> ptr;
+        typedef std::shared_ptr<http_session> ptr;
+        typedef asio::ip::tcp tcp;
+
+        http_session(server& owner, tcp::socket socket)
+            : m_server(owner)
+            , m_client_socket(std::move(socket))
+            , m_remote_socket(owner.get_io_context())
+            , m_resolver(owner.get_io_context())
+        {
+        }
+
+        void start() {
+            ptr self = shared_from_this();
+
+            asio::async_read_until(m_client_socket,
+                asio::dynamic_buffer(m_input, 16384), "\r\n\r\n",
+                [self](const asio::error_code& ec, size_t size) {
+                    if (ec) {
+                        self->close();
+                        return;
+                    }
+
+                    self->on_request(size);
+                });
+        }
+
+    private:
+        void on_request(size_t size) {
+            std::istringstream request(m_input.substr(0, size));
+
+            std::string method;
+            std::string target;
+            std::string version;
+
+            request >> method >> target >> version;
+
+            if (method != "CONNECT") {
+                fail(405, "Method Not Allowed");
+                return;
+            }
+
+            if (version != "HTTP/1.0" && version != "HTTP/1.1") {
+                fail(400, "Bad Request");
+                return;
+            }
+
+            if (!parse_target(target)) {
+                fail(400, "Bad Request");
+                return;
+            }
+
+            m_input.erase(0, size);
+
+            if (m_server.m_connect_handler
+                && !m_server.m_connect_handler(m_host, m_port)) {
+                fail(403, "Forbidden");
+                return;
+            }
+
+            if (!m_server.m_dns.rewrite(m_host)) {
+                fail(502, "Bad Gateway");
+                return;
+            }
+
+            connect();
+        }
+
+        bool parse_target(const std::string& target) {
+            size_t colon = std::string::npos;
+
+            if (!target.empty() && target[0] == '[') {
+                size_t end = target.find(']');
+
+                if (end == std::string::npos || end + 1 >= target.size()
+                    || target[end + 1] != ':') {
+                    return false;
+                }
+
+                m_host = target.substr(1, end - 1);
+                colon = end + 1;
+            } else {
+                colon = target.rfind(':');
+
+                if (colon == std::string::npos) {
+                    return false;
+                }
+
+                m_host = target.substr(0, colon);
+
+                if (m_host.find(':') != std::string::npos) {
+                    return false;
+                }
+            }
+
+            if (m_host.empty()) {
+                return false;
+            }
+
+            const std::string service = target.substr(colon + 1);
+
+            if (service.empty()) {
+                return false;
+            }
+
+            unsigned int port = 0;
+
+            for (size_t i = 0; i < service.size(); i++) {
+                if (service[i] < '0' || service[i] > '9') {
+                    return false;
+                }
+
+                port = port * 10 + (service[i] - '0');
+
+                if (port > 65535) {
+                    return false;
+                }
+            }
+
+            if (port == 0) {
+                return false;
+            }
+
+            m_port = static_cast<uint16_t>(port);
+            return true;
+        }
+
+        void connect() {
+            ptr self = shared_from_this();
+
+            std::ostringstream service;
+            service << m_port;
+
+            m_resolver.async_resolve(m_host, service.str(),
+                [self](
+                    const asio::error_code& ec,
+                    tcp::resolver::results_type results
+            ) {
+                    if (ec || results.empty()) {
+                        self->fail(502, "Bad Gateway");
+                        return;
+                    }
+
+                    asio::async_connect(
+                        self->m_remote_socket,
+                        results,
+                        [self](
+                            const asio::error_code& error,
+                            const tcp::endpoint&
+                        ) {
+                            if (error) {
+                                self->fail(502, "Bad Gateway");
+                                return;
+                            }
+
+                            self->on_connect();
+                        }
+                    );
+                }
+            );
+        }
+
+        void on_connect() {
+            ptr self = shared_from_this();
+
+            std::shared_ptr<std::string> response =
+                std::make_shared<std::string>(
+                    "HTTP/1.1 200 Connection Established\r\n\r\n"
+                );
+
+            asio::async_write( m_client_socket, asio::buffer(*response),
+                [self, response](
+                    const asio::error_code& ec,
+                    size_t
+                ) {
+                    if (ec) {
+                        self->close();
+                        return;
+                    }
+
+                    self->tunnel();
+                }
+            );
+        }
+
+        void tunnel() {
+            ptr self = shared_from_this();
+
+            if (!m_input.empty()) {
+                std::shared_ptr<std::string> pending =
+                    std::make_shared<std::string>(std::move(m_input));
+
+                asio::async_write( m_remote_socket, asio::buffer(*pending),
+                    [self, pending](
+                        const asio::error_code& ec,
+                        size_t
+                    ) {
+                        if (ec) {
+                            self->close();
+                            return;
+                        }
+
+                        self->start_pipe();
+                    }
+                );
+
+                return;
+            }
+
+            start_pipe();
+        }
+
+        void start_pipe() {
+            std::shared_ptr<std::array<char, 16384> > client_buffer =
+                std::make_shared<std::array<char, 16384> >();
+
+            std::shared_ptr<std::array<char, 16384> > remote_buffer =
+                std::make_shared<std::array<char, 16384> >();
+
+            ptr self = shared_from_this();
+
+            pipe(
+                self,
+                m_client_socket,
+                m_remote_socket,
+                client_buffer
+            );
+
+            pipe(
+                self,
+                m_remote_socket,
+                m_client_socket,
+                remote_buffer
+            );
+        }
+
+        void fail(uint16_t status, const std::string& reason) {
+            ptr self = shared_from_this();
+
+            std::ostringstream ss;
+
+            ss << "HTTP/1.1 " << status << " " << reason << "\r\n"
+               << "Connection: close\r\n"
+               << "Content-Length: 0\r\n\r\n";
+
+            std::shared_ptr<std::string> response =
+                std::make_shared<std::string>(ss.str());
+
+            asio::async_write( m_client_socket, asio::buffer(*response),
+                [self, response](
+                    const asio::error_code&,
+                    size_t
+                ) {
+                    self->close();
+                }
+            );
+        }
+
+        void close() {
+            asio::error_code ignored;
+
+            m_resolver.cancel();
+
+            m_client_socket.close(ignored);
+            m_remote_socket.close(ignored);
+        }
+
+        server& m_server;
+
+        tcp::socket m_client_socket;
+        tcp::socket m_remote_socket;
+        tcp::resolver m_resolver;
+
+        std::string m_input;
+        std::string m_host;
+
+        uint16_t m_port = 0;
+    };
+
+    class socks5_session : public std::enable_shared_from_this<socks5_session> {
+    public:
+        typedef std::shared_ptr<socks5_session> ptr;
         typedef std::function<void()> next_handler;
 
-        session(server& owner, asio::ip::tcp::socket socket)
+        socks5_session(server& owner, asio::ip::tcp::socket socket)
             : m_server(owner)
             , m_client_socket(std::move(socket))
             , m_remote_socket(owner.get_io_context())
