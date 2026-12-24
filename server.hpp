@@ -10,6 +10,7 @@
 #include "udp.hpp"
 
 #include <memory>
+#include <websocketpp/logger/levels.hpp>
 
 namespace liara {
 
@@ -113,6 +114,9 @@ public:
             throw asio::system_error(ec);
         }
 
+        m_alog->write(websocketpp::log::alevel::app,
+            "accepting connections and listening on " + std::to_string(port));
+
         accept();
     }
 
@@ -200,6 +204,9 @@ public:
             asio::socket_base::message_peek,
             [this, socket, first](const asio::error_code& ec, size_t size) {
                 if (ec || size == 0) {
+                    m_elog->write(websocketpp::log::elevel::rerror,
+                        "Error detecting protocol: invalid frame");
+
                     asio::error_code ignored;
                     socket->close(ignored);
                     return;
@@ -210,6 +217,10 @@ public:
                         *this, std::move(*socket)
                     );
                     connection->start();
+
+                    m_alog->write(websocketpp::log::alevel::app,
+                        "Socks5 detected, connection state machine initialized"
+                    );
                     return;
                 }
 
@@ -219,6 +230,10 @@ public:
                     );
 
                     connection->start();
+
+                    m_alog->write(websocketpp::log::alevel::app,
+                        "HTTP detected, connection state machine initialized"
+                    );
                     return;
                 }
 
@@ -232,6 +247,10 @@ public:
 
                 connection->get_raw_socket() = std::move(*socket);
                 connection->start();
+
+                m_alog->write(websocketpp::log::alevel::app,
+                    "WebSocket detected, connection state machine initialized"
+                );
             }
         );
     }
@@ -408,6 +427,10 @@ private:
                     "HTTP/1.1 200 Connection Established\r\n\r\n"
                 );
 
+            m_server.get_alog().write(websocketpp::log::alevel::app,
+                "Proxy connect successful: HTTP/1.1 200 Connection Established"
+            );
+
             asio::async_write( m_client_socket, asio::buffer(*response),
                 [self, response](
                     const asio::error_code& ec,
@@ -494,6 +517,12 @@ private:
                     self->close();
                 }
             );
+
+            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+                "Connection finished HTTP/1.1 "
+                + std::to_string(status)
+                + " "
+                + reason);
         }
 
         void close() {
@@ -503,6 +532,10 @@ private:
 
             m_client_socket.close(ignored);
             m_remote_socket.close(ignored);
+
+            m_server.get_alog().write(websocketpp::log::alevel::disconnect,
+                "local and remote sockets closed"
+            );
         }
 
         server& m_server;
@@ -530,6 +563,10 @@ private:
         }
 
         void start() {
+            m_server.get_alog().write(websocketpp::log::alevel::app,
+                "Connected Protocol Socks5 " +
+                m_client_socket.remote_endpoint().address().to_string()
+            );
             ptr self = shared_from_this();
 
             read(2, [self]() {
@@ -590,9 +627,15 @@ private:
                 m_udp_relay->stop();
                 m_udp_relay.reset();
             }
+
+            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+                "Connection Finished Socks5");
         }
 
         void on_greeting() {
+            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+                "Connection Greeting Socks5");
+
             const size_t size = 2 + static_cast<uint8_t>(m_input[1]);
             ptr self = shared_from_this();
 
@@ -653,6 +696,10 @@ private:
         void dispatch_request(uint8_t control) {
             std::string host;
             uint16_t port = 0;
+
+            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+                "dispatching socks5 request with control opcode: "
+                + std::to_string((int) control));
 
             const size_t used = ip_decoder(m_input, 3, host, port);
 
@@ -747,6 +794,10 @@ private:
                 m_client_socket,
                 remote_buffer
             );
+
+            m_server.get_alog().write(websocketpp::log::alevel::app,
+                "Socks5: tunneling TCP successful"
+            );
         }
 
         void associate_udp() {
@@ -779,6 +830,10 @@ private:
                 endpoint.port()
             ),
                 [self]() { self->watch_control(); });
+
+            m_server.get_alog().write(websocketpp::log::alevel::app,
+                "Socks5: Assosciating UDP"
+            );
         }
 
         void watch_control() {
@@ -807,6 +862,10 @@ private:
             [self]() {
                 self->close();
             });
+
+            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+                "Socks5 failure: " + std::to_string((int) code)
+            );
         }
 
         server& m_server;
