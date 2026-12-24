@@ -633,7 +633,7 @@ private:
         }
 
         void on_greeting() {
-            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+            m_server.get_alog().write(websocketpp::log::alevel::app,
                 "Connection Greeting Socks5");
 
             const size_t size = 2 + static_cast<uint8_t>(m_input[1]);
@@ -697,7 +697,7 @@ private:
             std::string host;
             uint16_t port = 0;
 
-            m_server.get_elog().write(websocketpp::log::elevel::rerror,
+            m_server.get_alog().write(websocketpp::log::alevel::app,
                 "dispatching socks5 request with control opcode: "
                 + std::to_string((int) control));
 
