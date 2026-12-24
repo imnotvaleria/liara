@@ -633,9 +633,6 @@ private:
         }
 
         void on_greeting() {
-            m_server.get_alog().write(websocketpp::log::alevel::app,
-                "Connection Greeting Socks5");
-
             const size_t size = 2 + static_cast<uint8_t>(m_input[1]);
             ptr self = shared_from_this();
 
@@ -696,10 +693,6 @@ private:
         void dispatch_request(uint8_t control) {
             std::string host;
             uint16_t port = 0;
-
-            m_server.get_alog().write(websocketpp::log::alevel::app,
-                "dispatching socks5 request with control opcode: "
-                + std::to_string((int) control));
 
             const size_t used = ip_decoder(m_input, 3, host, port);
 
@@ -796,7 +789,7 @@ private:
             );
 
             m_server.get_alog().write(websocketpp::log::alevel::app,
-                "Socks5: tunneling TCP successful"
+                "Tunneling TCP over Socks5 successful"
             );
         }
 
@@ -830,10 +823,6 @@ private:
                 endpoint.port()
             ),
                 [self]() { self->watch_control(); });
-
-            m_server.get_alog().write(websocketpp::log::alevel::app,
-                "Socks5: Assosciating UDP"
-            );
         }
 
         void watch_control() {
